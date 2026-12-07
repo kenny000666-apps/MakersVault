@@ -1,0 +1,107 @@
+name: Publish web image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag to publish (for example v5.1.0-web.1). Leave empty to use the Git SHA."
+        required: false
+        type: string
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+concurrency:
+  group: publish-web-image-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-publish:
+    name: Build and publish web image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/makersvault-web
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Resolve image metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          package_version=$(python3 -c 'import json; print(json.load(open("makervault/web/package.json", encoding="utf-8"))["version"])')
+          sha_tag="sha-${GITHUB_SHA::12}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            image_tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${DISPATCH_TAG}" ]]; then
+            image_tag="${DISPATCH_TAG}"
+          else
+            image_tag="${sha_tag}"
+          fi
+          # Container tags allow [A-Za-z0-9_.-]; normalize slashes/spaces just in case.
+          image_tag=$(printf '%s' "$image_tag" | tr '/ ' '--')
+          {
+            echo "image_tag=${image_tag}"
+            echo "sha_tag=${sha_tag}"
+            echo "package_version=${package_version}"
+            echo "created=$(git show -s --format=%cI HEAD)"
+            echo "epoch=$(git show -s --format=%ct HEAD)"
+          } >> "$GITHUB_OUTPUT"
+        env:
+          DISPATCH_TAG: ${{ inputs.image_tag }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push production web image
+        id: build
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: makervault/web
+          file: makervault/web/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.image_tag }}
+            ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.sha_tag }}
+          labels: |
+            org.opencontainers.image.title=MakersVault Web
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.package_version }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.meta.outputs.epoch }}
+            MAKERSVAULT_VERSION=${{ steps.meta.outputs.package_version }}
+            MAKERSVAULT_REVISION=${{ github.sha }}
+            MAKERSVAULT_CREATED=${{ steps.meta.outputs.created }}
+
+      - name: Report published image
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Published web image"
+            echo
+            echo "- Image: \`${IMAGE_NAME}:${{ steps.meta.outputs.image_tag }}\`"
+            echo "- Immutable digest: \`${IMAGE_NAME}@${{ steps.build.outputs.digest }}\`"
+            echo "- Source revision: \`${GITHUB_SHA}\`"
+            echo "- Package version: \`${{ steps.meta.outputs.package_version }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
