@@ -41,6 +41,9 @@ export default function Login({ onSuccess, apiUp, theme }: Props) {
         onSuccess(res.role, res.password_change_required);
         return;
       }
+      if (!res.mfa_required || !res.public_key || typeof res.public_key !== "object") {
+        throw new Error("Passkey verification is required, but the server did not return valid passkey options.");
+      }
       const credential = await getPasskeyAssertion(res.public_key);
       const completed = await completePasskeyLogin(credential);
       onSuccess(completed.role, completed.password_change_required);
