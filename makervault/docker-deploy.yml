@@ -1,0 +1,4 @@
+# Compatibility alias for deployments that used this historical filename.
+# docker-compose.deploy.yml is the canonical production manifest.
+include:
+  - path: ./docker-compose.deploy.yml
